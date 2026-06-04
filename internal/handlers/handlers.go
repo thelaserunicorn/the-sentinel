@@ -18,10 +18,9 @@ import (
 
 // Server bundles dependencies needed by HTTP handlers.
 type Server struct {
-	store      *storage.Store
-	pages      map[string]*template.Template // page name -> compiled template set
-	staticDir  string
-	historyLen int
+	store     *storage.Store
+	pages     map[string]*template.Template // page name -> compiled template set
+	staticDir string
 }
 
 // New returns a configured Server. `pages` maps each page name to a
@@ -35,10 +34,9 @@ func New(store *storage.Store, pages map[string]*template.Template, staticDir st
 		return nil, fmt.Errorf("handlers: missing form template")
 	}
 	return &Server{
-		store:      store,
-		pages:      pages,
-		staticDir:  staticDir,
-		historyLen: 10,
+		store:     store,
+		pages:     pages,
+		staticDir: staticDir,
 	}, nil
 }
 
@@ -66,17 +64,10 @@ type viewData struct {
 // monitorView decorates a Monitor with computed display fields.
 type monitorView struct {
 	storage.Monitor
-	Status       string // "UP" / "DOWN" / ""
-	StatusKnown  bool
-	LastChecked  string // formatted
-	AvgLatency   string // formatted avg of recent UP checks, e.g. "245ms" / "—"
-	History      []historyCell
-	HistorySlots int
-}
-
-type historyCell struct {
-	Status string // "UP" / "DOWN" / ""
-	Title  string // tooltip
+	Status        string // "UP" / "DOWN" / ""
+	StatusKnown   bool
+	LastChecked   string // formatted
+	LatestLatency string // formatted latency of the most recent probe, e.g. "245ms" / "—"
 }
 
 // render executes the cloned template set for the given page, writing
@@ -227,37 +218,18 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 
 // buildMonitorView decorates a Monitor with the data the UI needs to render.
 func (s *Server) buildMonitorView(ctx context.Context, m storage.Monitor) monitorView {
-	v := monitorView{Monitor: m, HistorySlots: s.historyLen, AvgLatency: "—"}
-	if last, ok, err := s.store.LastCheck(ctx, m.ID); err == nil && ok {
-		v.Status = string(last.Status)
+	v := monitorView{Monitor: m, LatestLatency: "—"}
+	if probe, ok, err := s.store.LatestProbe(ctx, m.ID); err == nil && ok {
+		v.Status = string(probe.Status)
 		v.StatusKnown = true
-		v.LastChecked = formatRelative(last.Timestamp)
+		v.LastChecked = formatRelative(probe.Timestamp)
+		// Latency is only meaningful for UP probes — a DOWN probe can be a
+		// timeout (multi-second) and isn't comparable to a healthy one.
+		if probe.Status == storage.StatusUp {
+			v.LatestLatency = formatLatency(probe.LatencyMs)
+		}
 	} else {
 		v.LastChecked = "—"
-	}
-	var totalMs int64
-	var sampleCount int64
-	if hist, err := s.store.History(ctx, m.ID, s.historyLen); err == nil {
-		for _, h := range hist {
-			v.History = append(v.History, historyCell{
-				Status: string(h.Status),
-				Title:  h.Timestamp.Format("2006-01-02 15:04:05 MST"),
-			})
-			// Only UP checks are meaningful for latency — a DOWN check
-			// could be a 6s timeout and would skew the average.
-			if h.Status == storage.StatusUp && h.LatencyMs > 0 {
-				totalMs += h.LatencyMs
-				sampleCount++
-			}
-		}
-	}
-	if sampleCount > 0 {
-		v.AvgLatency = formatLatency(totalMs / sampleCount)
-	}
-	// Pad the strip to historyLen with empty slots so the layout stays
-	// stable for monitors that don't yet have 10 checks recorded.
-	for len(v.History) < s.historyLen {
-		v.History = append(v.History, historyCell{Status: ""})
 	}
 	return v
 }

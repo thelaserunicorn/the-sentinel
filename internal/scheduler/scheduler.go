@@ -76,8 +76,8 @@ func (s *Scheduler) runOnce(ctx context.Context) {
 			if res.Up {
 				status = storage.StatusUp
 			}
-			if err := s.store.RecordCheck(ctx, m.ID, status, res.LatencyMs); err != nil {
-				log.Printf("scheduler: record check for %q: %v", m.Name, err)
+			if err := s.store.RecordProbe(ctx, m.ID, status, res.LatencyMs); err != nil {
+				log.Printf("scheduler: record probe for %q: %v", m.Name, err)
 			}
 		}(m)
 	}

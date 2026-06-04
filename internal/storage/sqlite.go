@@ -1,6 +1,15 @@
 // Package storage implements the SQLite persistence layer for monitors
-// and their check history. It exposes a small, idiomatic surface so the
-// rest of the application can stay free of SQL details.
+// and their latest probe result. It exposes a small, idiomatic surface so
+// the rest of the application can stay free of SQL details.
+//
+// Schema (kept intentionally minimal):
+//
+//	monitors  - one row per watched endpoint
+//	probes    - exactly one row per monitor, UPSERTed on every probe
+//
+// There is intentionally no check history table: the dashboard only ever
+// needs the most recent probe per monitor, and the user asked for SQL to
+// hold nothing but the monitored sites.
 package storage
 
 import (
@@ -13,7 +22,7 @@ import (
 	_ "modernc.org/sqlite" // pure-Go SQLite driver, registers "sqlite" driver
 )
 
-// Status represents a monitor check outcome.
+// Status represents a monitor probe outcome.
 type Status string
 
 const (
@@ -29,9 +38,10 @@ type Monitor struct {
 	CreatedAt time.Time
 }
 
-// Check is one health probe result for a monitor.
-type Check struct {
-	ID        int64
+// Probe is the most recent probe result for a monitor. A row in the
+// `probes` table exists only after the scheduler has probed the monitor
+// at least once.
+type Probe struct {
 	MonitorID int64
 	Status    Status
 	LatencyMs int64
@@ -74,63 +84,28 @@ func (s *Store) Close() error { return s.db.Close() }
 func (s *Store) migrate() error {
 	stmts := []string{
 		`CREATE TABLE IF NOT EXISTS monitors (
-			id         INTEGER PRIMARY KEY AUTOINCREMENT,
-			name       TEXT    NOT NULL,
-			url        TEXT    NOT NULL,
-			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-		)`,
-		`CREATE TABLE IF NOT EXISTS checks (
-			id         INTEGER PRIMARY KEY AUTOINCREMENT,
-			monitor_id INTEGER NOT NULL,
-			status     TEXT    NOT NULL CHECK (status IN ('UP','DOWN')),
-			latency_ms INTEGER NOT NULL DEFAULT 0,
-			timestamp  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-			FOREIGN KEY(monitor_id) REFERENCES monitors(id) ON DELETE CASCADE
-		)`,
-		`CREATE INDEX IF NOT EXISTS idx_checks_monitor_time
-			ON checks(monitor_id, timestamp DESC)`,
+id         INTEGER PRIMARY KEY AUTOINCREMENT,
+name       TEXT    NOT NULL,
+url        TEXT    NOT NULL,
+created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+)`,
+		// One row per monitor; PRIMARY KEY + ON CONFLICT do the UPSERT.
+		// Foreign key cascade keeps the row in sync when a monitor is
+		// deleted from the web UI.
+		`CREATE TABLE IF NOT EXISTS probes (
+monitor_id INTEGER PRIMARY KEY,
+status     TEXT    NOT NULL CHECK (status IN ('UP','DOWN')),
+latency_ms INTEGER NOT NULL DEFAULT 0,
+timestamp  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+FOREIGN KEY(monitor_id) REFERENCES monitors(id) ON DELETE CASCADE
+)`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {
 			return fmt.Errorf("storage: migrate: %w", err)
 		}
 	}
-
-	// Lightweight, idempotent column-level migration: if an older database
-	// predates the latency_ms column, add it now. CREATE TABLE IF NOT EXISTS
-	// won't touch a table that already exists, so this is the upgrade path.
-	if has, err := s.columnExists("checks", "latency_ms"); err != nil {
-		return err
-	} else if !has {
-		if _, err := s.db.Exec(
-			`ALTER TABLE checks ADD COLUMN latency_ms INTEGER NOT NULL DEFAULT 0`,
-		); err != nil {
-			return fmt.Errorf("storage: alter checks add latency_ms: %w", err)
-		}
-	}
 	return nil
-}
-
-// columnExists reports whether the named column is present on the table.
-func (s *Store) columnExists(table, column string) (bool, error) {
-	rows, err := s.db.Query(`PRAGMA table_info(` + table + `)`)
-	if err != nil {
-		return false, fmt.Errorf("storage: pragma table_info: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var cid int
-		var name, ctype string
-		var notnull, pk int
-		var dflt sql.NullString
-		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
-			return false, err
-		}
-		if name == column {
-			return true, nil
-		}
-	}
-	return false, rows.Err()
 }
 
 // CreateMonitor inserts a new monitor and returns it with ID + CreatedAt set.
@@ -196,7 +171,7 @@ func (s *Store) UpdateMonitor(ctx context.Context, id int64, name, url string) e
 	return nil
 }
 
-// DeleteMonitor removes a monitor and (via FK cascade) all its checks.
+// DeleteMonitor removes a monitor and (via FK cascade) its probe row.
 func (s *Store) DeleteMonitor(ctx context.Context, id int64) error {
 	res, err := s.db.ExecContext(ctx,
 		`DELETE FROM monitors WHERE id = ?`, id)
@@ -210,82 +185,41 @@ func (s *Store) DeleteMonitor(ctx context.Context, id int64) error {
 	return nil
 }
 
-// RecordCheck stores a new check and trims history to the most recent 10
-// entries per monitor so the table can't grow unboundedly.
-func (s *Store) RecordCheck(ctx context.Context, monitorID int64, status Status, latencyMs int64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO checks(monitor_id, status, latency_ms) VALUES (?, ?, ?)`,
+// RecordProbe stores the latest probe result for a monitor. The row is
+// UPSERTed on monitor_id, so the `probes` table always holds at most one
+// row per monitor - no history, by design.
+func (s *Store) RecordProbe(ctx context.Context, monitorID int64, status Status, latencyMs int64) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO probes (monitor_id, status, latency_ms, timestamp)
+VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+ON CONFLICT(monitor_id) DO UPDATE SET
+status     = excluded.status,
+latency_ms = excluded.latency_ms,
+timestamp  = excluded.timestamp`,
 		monitorID, string(status), latencyMs,
-	); err != nil {
-		return fmt.Errorf("storage: insert check: %w", err)
+	)
+	if err != nil {
+		return fmt.Errorf("storage: upsert probe: %w", err)
 	}
-	// Keep only the 10 most recent checks for this monitor.
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM checks
-		WHERE monitor_id = ?
-		  AND id NOT IN (
-		    SELECT id FROM checks
-		    WHERE monitor_id = ?
-		    ORDER BY timestamp DESC, id DESC
-		    LIMIT 10
-		  )`, monitorID, monitorID,
-	); err != nil {
-		return fmt.Errorf("storage: trim checks: %w", err)
-	}
-	return tx.Commit()
+	return nil
 }
 
-// LastCheck returns the most recent check for a monitor, or (zero, false, nil)
-// if no check has been recorded yet.
-func (s *Store) LastCheck(ctx context.Context, monitorID int64) (Check, bool, error) {
-	var c Check
+// LatestProbe returns the most recent probe for a monitor, or
+// (zero, false, nil) if no probe has been recorded yet.
+func (s *Store) LatestProbe(ctx context.Context, monitorID int64) (Probe, bool, error) {
+	var p Probe
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, monitor_id, status, latency_ms, timestamp
-		FROM checks
-		WHERE monitor_id = ?
-		ORDER BY timestamp DESC, id DESC
-		LIMIT 1`, monitorID,
-	).Scan(&c.ID, &c.MonitorID, &c.Status, &c.LatencyMs, &c.Timestamp)
+SELECT monitor_id, status, latency_ms, timestamp
+FROM probes
+WHERE monitor_id = ?`, monitorID,
+	).Scan(&p.MonitorID, &p.Status, &p.LatencyMs, &p.Timestamp)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Check{}, false, nil
+		return Probe{}, false, nil
 	}
 	if err != nil {
-		return Check{}, false, err
+		return Probe{}, false, fmt.Errorf("storage: latest probe: %w", err)
 	}
-	return c, true, nil
-}
-
-// History returns the most recent `limit` checks for a monitor, oldest first,
-// so the UI can render them as a left-to-right strip.
-func (s *Store) History(ctx context.Context, monitorID int64, limit int) ([]Check, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, monitor_id, status, latency_ms, timestamp
-		FROM (
-		  SELECT id, monitor_id, status, latency_ms, timestamp
-		  FROM checks
-		  WHERE monitor_id = ?
-		  ORDER BY timestamp DESC, id DESC
-		  LIMIT ?
-		) ORDER BY timestamp ASC, id ASC`, monitorID, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Check
-	for rows.Next() {
-		var c Check
-		if err := rows.Scan(&c.ID, &c.MonitorID, &c.Status, &c.LatencyMs, &c.Timestamp); err != nil {
-			return nil, err
-		}
-		out = append(out, c)
-	}
-	return out, rows.Err()
+	return p, true, nil
 }
 
 // ErrNotFound is returned when a requested row does not exist.
