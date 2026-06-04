@@ -1,0 +1,15 @@
+# Build artefacts
+/sentinel
+/bin/
+/dist/
+
+# Local dev data
+/data/
+*.db
+*.db-shm
+*.db-wal
+
+# Editor / OS
+.idea/
+.vscode/
+.DS_Store

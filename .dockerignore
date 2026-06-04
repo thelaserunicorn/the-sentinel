@@ -1,0 +1,13 @@
+.git
+.gitignore
+.idea
+.vscode
+data/
+*.db
+*.db-shm
+*.db-wal
+.DS_Store
+node_modules/
+dist/
+bin/
+README.md

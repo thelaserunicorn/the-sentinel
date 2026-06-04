@@ -1,0 +1,19 @@
+services:
+  sentinel:
+    build: .
+    image: the-sentinel:latest
+    container_name: the-sentinel
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      # Overridable: change probe period by uncommenting.
+      # SENTINEL_PERIOD: 10s
+      SENTINEL_DB: /data/sentinel.db
+    volumes:
+      # Named volume keeps the SQLite file outside the container's
+      # writable layer so it survives rebuilds and restarts.
+      - sentinel-data:/data
+
+volumes:
+  sentinel-data:

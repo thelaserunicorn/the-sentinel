@@ -1,0 +1,82 @@
+{{define "body"}}
+{{if .Flash}}
+  <div class="mb-8 rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+    {{.Flash}}
+  </div>
+{{end}}
+
+{{if not .Monitors}}
+  <section class="rounded-lg border border-dashed border-stone-200 bg-white px-8 py-16 text-center">
+    <h2 class="text-base font-medium text-stone-900">No monitors yet</h2>
+    <p class="mt-2 text-sm text-stone-500">Add the first endpoint you want to watch. It will be probed every 10 seconds.</p>
+    <a href="/new" class="mt-6 inline-flex items-center gap-1.5 rounded-md border border-stone-200 bg-white px-3.5 py-2 text-sm text-stone-700 shadow-sm hover:border-stone-300 hover:text-stone-900 transition-colors">
+      <span>Add a monitor</span>
+    </a>
+  </section>
+{{else}}
+  <section class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 [grid-auto-flow:row] [&>*]:min-w-0">
+    {{range .Monitors}}
+      <article class="group relative flex flex-col gap-3 rounded-lg border border-stone-200 bg-white p-4 shadow-[0_1px_0_rgba(0,0,0,0.02)] hover:border-stone-300 transition-colors">
+        <div class="min-w-0 pr-16">
+          <h2 class="truncate text-[15px] font-semibold text-stone-900">{{.Name}}</h2>
+          <p class="mt-1 truncate font-mono text-xs text-stone-500">{{.URL}}</p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-1" aria-label="Last 10 checks">
+          {{range .History}}
+            {{template "history-slot" .}}
+          {{end}}
+        </div>
+
+        <div class="flex items-center justify-between text-[11px] text-stone-400">
+          <p>Checked {{.LastChecked}}</p>
+          <p>Avg {{.AvgLatency}}</p>
+        </div>
+
+        <div class="absolute right-2 top-2 flex items-center gap-1">
+          {{template "status-pill" .}}
+        </div>
+
+        <div class="absolute right-2 top-9 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+          <a href="/edit?id={{.ID}}" class="rounded-md border border-stone-200 bg-white px-2 py-0.5 text-[11px] text-stone-600 hover:border-stone-300 hover:text-stone-900 transition-colors">Edit</a>
+          <form method="post" action="/delete" onsubmit="return confirm('Delete this monitor?');">
+            <input type="hidden" name="id" value="{{.ID}}" />
+            <button type="submit" class="rounded-md border border-stone-200 bg-white px-2 py-0.5 text-[11px] text-stone-600 hover:border-red-200 hover:text-red-600 transition-colors">Delete</button>
+          </form>
+        </div>
+      </article>
+    {{end}}
+  </section>
+{{end}}
+{{end}}
+
+{{define "status-pill"}}
+  {{if .StatusKnown}}
+    {{if eq .Status "UP"}}
+      <span class="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium uppercase tracking-wider text-emerald-700">
+        <span class="inline-block h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
+        Up
+      </span>
+    {{else}}
+      <span class="inline-flex items-center gap-1.5 rounded-full border border-rose-200 bg-rose-50 px-2.5 py-0.5 text-[11px] font-medium uppercase tracking-wider text-rose-700">
+        <span class="inline-block h-1.5 w-1.5 rounded-full bg-rose-500"></span>
+        Down
+      </span>
+    {{end}}
+  {{else}}
+    <span class="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-stone-50 px-2.5 py-0.5 text-[11px] font-medium uppercase tracking-wider text-stone-500">
+      <span class="inline-block h-1.5 w-1.5 rounded-full bg-stone-300"></span>
+      Pending
+    </span>
+  {{end}}
+{{end}}
+
+{{define "history-slot"}}
+  {{if eq .Status "UP"}}
+    <span title="{{.Title}}" class="block h-2 w-2 rounded-sm bg-emerald-400/80"></span>
+  {{else if eq .Status "DOWN"}}
+    <span title="{{.Title}}" class="block h-2 w-2 rounded-sm bg-rose-400/80"></span>
+  {{else}}
+    <span class="block h-2 w-2 rounded-sm border border-dashed border-stone-200 bg-stone-50"></span>
+  {{end}}
+{{end}}
