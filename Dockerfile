@@ -60,5 +60,4 @@ COPY web/templates /web/templates
 ENV SENTINEL_DB=/data/sentinel.db
 ENV SENTINEL_ADDR=:8080
 EXPOSE 8080
-VOLUME ["/data"]
 ENTRYPOINT ["/sentinel"]
