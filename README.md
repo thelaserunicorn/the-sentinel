@@ -1,6 +1,6 @@
 # The Sentinel
 
-A minimal but polished HTTP/HTTPS uptime monitor, built with Go, SQLite,
+## A minimal but polished HTTP/HTTPS uptime monitor, built with Go, SQLite,
 and a server-rendered Tailwind UI inspired by Anthropic's design language.
 
 ![The Sentinel dashboard](https://placeholder)
